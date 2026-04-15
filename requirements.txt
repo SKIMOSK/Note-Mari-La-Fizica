@@ -1,2 +1,5 @@
+# Runtime dependencies
 # tkinter ships with Python (provided by the python3-tk / python3.x-tk system package).
-# Add third-party dependencies below as the app grows.
+
+# Build dependency: package the app into a standalone .exe
+pyinstaller>=6.0
