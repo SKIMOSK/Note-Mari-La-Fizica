@@ -41,14 +41,28 @@ LOOT_POOL = [
 RARITY_COLORS = {key: color for key, _, color in RARITIES}
 RARITY_NAMES = {key: name for key, name, _ in RARITIES}
 
+# The only localised text on this tab — the description paragraph.
+DESCRIPTION_RO = (
+    "Caseta Kilometer este derivată din caseta Kilowatt. Setează șansele de drop pentru "
+    "fiecare raritate (albastru = Mil-Spec, mov = Restricted, roz = Classified, roșu = Covert, "
+    "auriu = Rare Special) fie scriind manual valoarea, fie trăgând slider-ul. "
+    "Aplicația urmărește automat suma totală: butonul „Open Case” este activ doar când suma "
+    "este exact 100%. Folosește „Normalize to 100%” pentru a scala valorile automat sau "
+    "„Reset odds” pentru a reveni la ratele reale din Kilowatt."
+)
+
 
 class CaseTab(ttk.Frame):
-    def __init__(self, parent):
+    def __init__(self, parent, sound):
         super().__init__(parent)
-        self.odds_vars = {}
+        self.sound = sound
+        self.odds_vars = {}      # StringVar (for Entry)
+        self.odds_scale = {}     # DoubleVar (for Scale)
+        self._syncing = {}       # Per-key recursion guard
         self.sum_var = tk.StringVar(value="Total: 100.00%")
         self.result_var = tk.StringVar(value="")
         self._animating = False
+        self._last_tick_item = -1
         self._build_ui()
         self._update_sum()
 
@@ -59,34 +73,90 @@ class CaseTab(ttk.Frame):
         ttk.Label(header, text="The Kilometer Case", font=("Helvetica", 18, "bold")).pack()
         ttk.Label(
             header,
-            text="A Kilowatt-derived case. Set the drop chances, then open.",
+            text=DESCRIPTION_RO,
             font=("Helvetica", 10),
-        ).pack()
+            wraplength=940,
+            justify="center",
+        ).pack(pady=(2, 0))
 
         odds_frame = ttk.LabelFrame(self, text="Drop Chances (%)", padding=10)
         odds_frame.pack(fill=tk.X, padx=10, pady=6)
 
-        for i, (key, name, color) in enumerate(RARITIES):
+        # Column headers
+        ttk.Label(odds_frame, text="", width=3).grid(row=0, column=0)
+        ttk.Label(odds_frame, text="Rarity", font=("Helvetica", 9, "bold")).grid(row=0, column=1, sticky="w")
+        ttk.Label(odds_frame, text="Manual", font=("Helvetica", 9, "bold")).grid(row=0, column=2)
+        ttk.Label(odds_frame, text="Slider", font=("Helvetica", 9, "bold")).grid(row=0, column=3)
+
+        for i, (key, name, color) in enumerate(RARITIES, start=1):
             swatch = tk.Canvas(
                 odds_frame, width=22, height=22, bg=color,
                 highlightthickness=1, highlightbackground="black",
             )
-            swatch.grid(row=i, column=0, padx=6, pady=2)
+            swatch.grid(row=i, column=0, padx=6, pady=3)
             ttk.Label(odds_frame, text=name, width=14).grid(row=i, column=1, sticky="w")
 
-            var = tk.StringVar(value=f"{DEFAULT_ODDS[key]:.2f}")
-            var.trace_add("write", lambda *_a: self._update_sum())
-            entry = ttk.Entry(odds_frame, textvariable=var, width=10)
-            entry.grid(row=i, column=2, padx=6)
-            self.odds_vars[key] = var
+            self._syncing[key] = False
+            str_var = tk.StringVar(value=f"{DEFAULT_ODDS[key]:.2f}")
+            num_var = tk.DoubleVar(value=DEFAULT_ODDS[key])
+
+            def make_str_cb(k):
+                def cb(*_):
+                    if self._syncing[k]:
+                        return
+                    try:
+                        v = float(self.odds_vars[k].get())
+                    except ValueError:
+                        self._update_sum()
+                        return
+                    v = max(0.0, min(100.0, v))
+                    self._syncing[k] = True
+                    try:
+                        self.odds_scale[k].set(v)
+                    finally:
+                        self._syncing[k] = False
+                    self._update_sum()
+                return cb
+
+            def make_num_cb(k):
+                def cb(*_):
+                    if self._syncing[k]:
+                        return
+                    try:
+                        v = float(self.odds_scale[k].get())
+                    except (tk.TclError, ValueError):
+                        return
+                    self._syncing[k] = True
+                    try:
+                        self.odds_vars[k].set(f"{v:.2f}")
+                    finally:
+                        self._syncing[k] = False
+                    self._update_sum()
+                return cb
+
+            str_var.trace_add("write", make_str_cb(key))
+            num_var.trace_add("write", make_num_cb(key))
+
+            entry = ttk.Entry(odds_frame, textvariable=str_var, width=8)
+            entry.grid(row=i, column=2, padx=4)
+            scale = ttk.Scale(
+                odds_frame, from_=0, to=100, orient=tk.HORIZONTAL,
+                variable=num_var, length=300,
+            )
+            scale.grid(row=i, column=3, padx=6, sticky="ew")
+
+            self.odds_vars[key] = str_var
+            self.odds_scale[key] = num_var
+
+        odds_frame.columnconfigure(3, weight=1)
 
         self.sum_label = ttk.Label(
             odds_frame, textvariable=self.sum_var, font=("Helvetica", 10, "bold")
         )
-        self.sum_label.grid(row=len(RARITIES), column=0, columnspan=3, pady=(8, 2))
+        self.sum_label.grid(row=len(RARITIES) + 1, column=0, columnspan=4, pady=(8, 2))
 
         btns = ttk.Frame(odds_frame)
-        btns.grid(row=len(RARITIES) + 1, column=0, columnspan=3, pady=4)
+        btns.grid(row=len(RARITIES) + 2, column=0, columnspan=4, pady=4)
         ttk.Button(btns, text="Reset odds", command=self._reset).pack(side=tk.LEFT, padx=4)
         ttk.Button(btns, text="Normalize to 100%", command=self._normalize).pack(side=tk.LEFT, padx=4)
         self.open_btn = ttk.Button(btns, text="Open Case", command=self._open_case)
@@ -120,7 +190,8 @@ class CaseTab(ttk.Frame):
     def _update_sum(self):
         total = sum(self._get_odds().values())
         self.sum_var.set(f"Total: {total:.2f}%")
-        if abs(total - 100.0) < 0.01:
+        # 0.05% tolerance absorbs the 2-decimal rounding of per-field values.
+        if abs(total - 100.0) < 0.05:
             self.sum_label.configure(foreground="#1a7a1a")
             if not self._animating:
                 self.open_btn.state(["!disabled"])
@@ -128,9 +199,19 @@ class CaseTab(ttk.Frame):
             self.sum_label.configure(foreground="#b00020")
             self.open_btn.state(["disabled"])
 
+    def _set_odds(self, values):
+        """Set both Entry and Scale vars atomically without recursive updates."""
+        for key, v in values.items():
+            self._syncing[key] = True
+            try:
+                self.odds_vars[key].set(f"{v:.2f}")
+                self.odds_scale[key].set(float(v))
+            finally:
+                self._syncing[key] = False
+        self._update_sum()
+
     def _reset(self):
-        for key, default in DEFAULT_ODDS.items():
-            self.odds_vars[key].set(f"{default:.2f}")
+        self._set_odds({k: DEFAULT_ODDS[k] for k in DEFAULT_ODDS})
 
     def _normalize(self):
         odds = self._get_odds()
@@ -138,8 +219,7 @@ class CaseTab(ttk.Frame):
         if total <= 0:
             self._reset()
             return
-        for key, var in self.odds_vars.items():
-            var.set(f"{odds[key] * 100.0 / total:.2f}")
+        self._set_odds({k: odds[k] * 100.0 / total for k in odds})
 
     # ------------------------------------------------------------ rolling
     def _roll_item(self, odds):
@@ -160,6 +240,7 @@ class CaseTab(ttk.Frame):
         odds = self._get_odds()
         winning = self._roll_item(odds)
         self.result_var.set("Opening...")
+        self._last_tick_item = -1
 
         ITEM_W = 120
         GAP = 8
@@ -181,11 +262,24 @@ class CaseTab(ttk.Frame):
             t = min(elapsed / duration_ms, 1.0)
             eased = 1 - (1 - t) ** 5  # ease-out quint
             offset = eased * target_offset
-            self._draw_strip(strip, offset, ITEM_W, GAP, highlight_idx=winning_index if t >= 1.0 else None)
+            self._draw_strip(strip, offset, ITEM_W, GAP,
+                             highlight_idx=winning_index if t >= 1.0 else None)
+
+            # Click-tick whenever the center crosses into a new item cell.
+            center_item = int((offset + canvas_w / 2) / (ITEM_W + GAP))
+            if center_item != self._last_tick_item and 0 <= center_item < strip_len:
+                self._last_tick_item = center_item
+                # Slow the ticks down as the reel approaches target.
+                if t < 0.75:
+                    self.sound.case_tick()
+                else:
+                    self.sound.case_slow_tick()
+
             if t < 1.0:
                 self.after(16, tick)
             else:
                 self.result_var.set(f"You got: {RARITY_NAMES[winning[0]]}")
+                self.sound.case_win()
                 self._animating = False
                 self._update_sum()  # re-enable open button if odds still valid
 
