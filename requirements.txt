@@ -1,0 +1,2 @@
+# tkinter ships with Python (provided by the python3-tk / python3.x-tk system package).
+# Add third-party dependencies below as the app grows.
